@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   validate:
-    name: pr-gate
+    name: common-tests
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -26,3 +26,74 @@ jobs:
           python -m unittest discover -s tests -p 'test_*.py' -v
           powershell -NoProfile -File tests/Test-Student.ps1
           powershell -NoProfile -File tests/Test-UniversalPairing.ps1 -FixtureRoot (Join-Path $env:RUNNER_TEMP 'pairing') -OutputPath (Join-Path $env:RUNNER_TEMP 'pairing.json')
+  scope:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      platform: ${{ steps.detect.outputs.platform }}
+    steps:
+      - id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" > "$RUNNER_TEMP/changed.json"
+          python3 - <<'PY'
+          import fnmatch, json, os
+          from pathlib import Path
+          rows = [f for page in json.loads((Path(os.environ["RUNNER_TEMP"])/"changed.json").read_text()) for f in page]
+          patterns = ["student/*","dashboard/*","requirements.*","Build-Runtime.ps1","*Package.ps1","*students.py","*dashboard.py","tests/*",".github/workflows/pr-gate.yml",".github/ci/*"]
+          paths = {p for f in rows for p in (f["filename"], f.get("previous_filename")) if p}
+          selected = len(rows) >= 3000 or any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in patterns)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("platform=" + str(selected).lower(), file=output)
+          PY
+  packaging:
+    needs: scope
+    if: needs.scope.outputs.platform == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Build the locked runtime and verify the signed installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $build = Join-Path $env:RUNNER_TEMP 'rwc-offline'
+          $null = New-Item -ItemType Directory -Path (Join-Path $build 'uv') -Force
+          Copy-Item -LiteralPath (Get-Command uv.exe).Source -Destination (Join-Path $build 'uv/uv.exe')
+          $msi = Join-Path $build 'tailscale.msi'
+          Invoke-WebRequest 'https://pkgs.tailscale.com/stable/tailscale-setup-1.104.4-amd64.msi' -OutFile $msi
+          $checksum = '1D12CD8B1D6DBB447DA8579B1A5268AE2FC050967BEBFAA02E32D2BB645EF6EE'
+          if ((Get-FileHash -LiteralPath $msi).Hash -ne $checksum) { throw 'Installer digest mismatch' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $msi
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Tailscale') { throw 'Invalid installer signature' }
+          ./Build-Runtime.ps1 -BuildRoot $build -TailscaleInstaller $msi -UseLockedRequirements
+          $manifest = Get-Content -Raw (Join-Path $build 'assets/assets.json') | ConvertFrom-Json
+          if ($manifest.tailscaleSha256 -ne $checksum -or $manifest.runtimeSha256 -ne (Get-FileHash (Join-Path $build 'assets/runtime.zip')).Hash) { throw 'Packaged runtime integrity failed' }
+  require:
+    name: pr-gate
+    if: always()
+    needs: [scope, validate, packaging]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every applicable suite
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          COMMON: ${{ needs.validate.result }}
+          SELECTED: ${{ needs.scope.outputs.platform }}
+          PLATFORM: ${{ needs.packaging.result }}
+        run: |
+          set -eu
+          test "$SCOPE" = success && test "$COMMON" = success
+          case "$SELECTED" in true) expected=success ;; false) expected=skipped ;; *) exit 1 ;; esac
+          for result in $PLATFORM; do test "$result" = "$expected"; done
