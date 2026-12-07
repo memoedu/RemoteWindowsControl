@@ -22,7 +22,7 @@ class UniversalTests(unittest.TestCase):
             self.assertEqual(root.parent,base.resolve())
             report=root/'fixture.json'
             ps=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
-            subprocess.run([str(ps),'-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',str(SOURCE/'tests/Test-UniversalPairing.ps1'),'-FixtureRoot',str(root),'-OutputPath',str(report)],check=True,timeout=45,capture_output=True)
+            subprocess.run([str(ps),'-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',str(SOURCE/'tests/Test-UniversalPairing.ps1'),'-FixtureRoot',str(root),'-OutputPath',str(report)],check=True,timeout=45)
             fixture=json.loads(report.read_text(encoding='utf-8-sig'))
             for device in (fixture['first'],fixture['second']):
                 self.assertEqual(device['mcpToken'],student_token('11'*32,device['hostName']))
