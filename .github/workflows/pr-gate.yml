@@ -1,0 +1,28 @@
+name: Pull request validation
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    name: pr-gate
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Test offline pairing, identity and configuration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m unittest discover -s tests -p 'test_*.py' -v
+          powershell -NoProfile -File tests/Test-Student.ps1
+          powershell -NoProfile -File tests/Test-UniversalPairing.ps1 -FixtureRoot (Join-Path $env:RUNNER_TEMP 'pairing') -OutputPath (Join-Path $env:RUNNER_TEMP 'pairing.json')
