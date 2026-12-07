@@ -1,6 +1,10 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([string]$BuildRoot = 'D:\Artifacts\RemoteWindowsControl\build')
+param(
+    [string]$BuildRoot = 'D:\Artifacts\RemoteWindowsControl\build',
+    [string]$TailscaleInstaller = 'D:\Artifacts\Installers\Tailscale\tailscale-setup-1.104.4-amd64.msi',
+    [switch]$UseLockedRequirements
+)
 $ErrorActionPreference = 'Stop'
 $uv = Join-Path $BuildRoot 'uv\uv.exe'
 $env:UV_CACHE_DIR = 'D:\Caches\RemoteWindowsControl\uv'
@@ -17,8 +21,10 @@ if (-not (Test-Path -LiteralPath $uv)) { throw 'Run the verified uv bootstrap be
 if ($LASTEXITCODE -ne 0) { throw 'Python download failed.' }
 $runtime = Join-Path $env:UV_PYTHON_INSTALL_DIR 'cpython-3.14.10-windows-x86_64-none'
 $python = Join-Path $runtime 'python.exe'
-& $uv pip compile (Join-Path $PSScriptRoot 'requirements.in') --python $python --only-binary ':all:' --generate-hashes --output-file (Join-Path $PSScriptRoot 'requirements.lock') --quiet
-if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed.' }
+if (-not $UseLockedRequirements) {
+    & $uv pip compile (Join-Path $PSScriptRoot 'requirements.in') --python $python --only-binary ':all:' --generate-hashes --output-file (Join-Path $PSScriptRoot 'requirements.lock') --quiet
+    if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed.' }
+}
 & $uv pip install --python $python --target (Join-Path $runtime 'Lib\site-packages') --only-binary ':all:' --require-hashes --requirements (Join-Path $PSScriptRoot 'requirements.lock')
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 & $python -c "import importlib.metadata,win32api,comtypes,dxcam,fastmcp; print('windows-mcp=' + importlib.metadata.version('windows-mcp'))"
@@ -29,7 +35,7 @@ $assets = Join-Path $BuildRoot 'assets'
 New-Item -ItemType Directory -Path $assets -Force | Out-Null
 Write-Host 'Packing portable runtime...'
 Compress-Archive -Path (Join-Path $runtime '*') -DestinationPath (Join-Path $assets 'runtime.zip') -Force
-Copy-Item -LiteralPath 'D:\Artifacts\Installers\Tailscale\tailscale-setup-1.104.4-amd64.msi' -Destination (Join-Path $assets 'tailscale.msi')
+Copy-Item -LiteralPath $TailscaleInstaller -Destination (Join-Path $assets 'tailscale.msi')
 $manifest = [ordered]@{
     architecture = 'AMD64'; pythonVersion = '3.14.10'; windowsMcpVersion = '0.8.8'; tailscaleVersion = '1.104.4'
     runtimeSha256 = (Get-FileHash -LiteralPath (Join-Path $assets 'runtime.zip')).Hash
