@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 
 function Get-StudentToken([string]$Secret, [string]$HostName) {
     if ($Secret -notmatch '^[a-f0-9]{64}$') { throw '通用包配对凭据无效。' }
