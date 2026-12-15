@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from connect_students import verify_mcp
-from device_dashboard import DATA, DEVICE_ID, load_json, paired_devices, save_json
+from device_dashboard import Busy, DATA, DEVICE_ID, call_tool, load_json, paired_devices, save_json
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -23,6 +23,40 @@ def probe(target):
     # Send the existing credential directly to the paired Tailscale destination.
     opener = build_opener(ProxyHandler({}), NoRedirect())
     verify_mcp(f'http://{address}:{port}/mcp', token, open_request=opener.open)
+
+
+def failed_handshake(tailscale, address):
+    # TSMP reaches the paired peer through the tunnel without using its OS stack.
+    try:
+        ping = subprocess.run([str(tailscale), 'ping', '--tsmp', '--c=1', '--timeout=3s', address],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return '设备列表显示在线，远程协助握手失败，未能核实隧道状态。'
+    if ping.returncode:
+        return '设备列表显示在线，但加密隧道探测未收到回复，远程协助握手失败。'
+    return '加密隧道可达，但远程协助服务未返回有效的认证握手。'
+
+
+def desktop_status(target):
+    prefix = '学生电脑在线，远程协助认证成功。'
+    try:
+        state = call_tool(target, 'ControlStatus', {}, 6).get('state')
+    except Busy:
+        state = 'user'
+    except HTTPError as error:
+        error.close()
+        return 'failed', prefix + f'读取桌面状态返回 HTTP {error.code}。'
+    except (OSError, RuntimeError, ValueError):
+        return 'unknown', prefix + '未能读取桌面控制状态。'
+    if state == 'ready':
+        return 'completed', prefix + '桌面控制已就绪。'
+    if state in ('user', 'takeover_pending'):
+        return 'completed', prefix + '学生正在使用或接管桌面，请稍后再试。'
+    if state == 'ai':
+        return 'completed', prefix + '已有自动化操作占用桌面。'
+    if state == 'unavailable':
+        return 'failed', prefix + '桌面控制不可用，请先确认原账户已解锁。'
+    return 'unknown', prefix + '无法确认桌面是否就绪。'
 
 
 def check(tailscale, data_root, host):
@@ -51,8 +85,8 @@ def check(tailscale, data_root, host):
         error.close()
         return 'failed', f'学生电脑在 Tailscale 上在线，远程协助握手返回 HTTP {error.code}。'
     except (OSError, RuntimeError, ValueError):
-        return 'failed', '学生电脑在 Tailscale 上在线，远程协助服务未返回有效的认证握手。'
-    return 'completed', '学生电脑在 Tailscale 上在线，远程协助服务的认证握手成功。'
+        return 'failed', failed_handshake(tailscale, targets[host][0])
+    return desktop_status(targets[host])
 
 
 def run(request, tailscale, data_root, host):
